@@ -125,6 +125,19 @@ def _extract_adf_all_lines(adf):
     return lines
 
 
+def _is_rovo_error(text):
+    """Return True if the text looks like a Rovo generation failure message."""
+    lower = (text or "").lower().strip()
+    if not lower:
+        return False
+    markers = (
+        "cannot be completed",
+        "can't be completed",
+        "description details are missing",
+        "missing and ambiguous input",
+    )
+    return any(marker in lower for marker in markers)
+
 def _parse_rdd(adf):
     """Parse Release Doc Description field.
     Returns (line1, line2, changelog_override, category_override).
@@ -146,6 +159,7 @@ def _parse_rdd(adf):
                 category_override = raw
         else:
             content_lines.append(line)
+    content_lines = [line for line in content_lines if not _is_rovo_error(line)]
     line1 = content_lines[0] if content_lines else None
     line2 = content_lines[1] if len(content_lines) > 1 else None
     return line1, line2, changelog_override, category_override
@@ -332,6 +346,13 @@ _PROMOTIONAL_SKIP_KEYWORDS = [
     "10bday", "birthday", "anniversary", "black friday", "cyber monday",
 ]
 
+# Internal/infrastructure issues excluded from the public changelog entirely.
+_INTERNAL_SKIP_KEYWORDS = [
+    "ci >",         # CI pipeline tasks (e.g. "CI > Release tag creation")
+    "ci/cd",
+    "experiment",   # feature-flag / experiment removal — always internal infra
+]
+
 def _passes_gate(row):
     """Return True if this issue should appear in the changelog."""
     if CHANGELOG_SKIP_LABEL in (row.get("labels") or []):
@@ -339,6 +360,9 @@ def _passes_gate(row):
     # Exclude promotional / campaign content (applies to all versions, all issue types).
     _s = (row.get("summary") or "").lower()
     if any(kw.lower() in _s for kw in _PROMOTIONAL_SKIP_KEYWORDS):
+        return False
+    # Exclude CI/infrastructure and experiment-related issues.
+    if any(kw.lower() in _s for kw in _INTERNAL_SKIP_KEYWORDS):
         return False
     # has_rdd: Rovo ran (line1 exists) OR manual Changelog: override set
     if not row["has_rdd"] and not row.get("changelog_override"):

@@ -2,9 +2,9 @@
 """
 Scan-all-versions runner.
 Queries Jira for all unreleased versions in the project, extracts unique base
-version numbers (e.g. 4.3.0, 4.1.5), and runs update-release-doc.py once per
-version (or once per tier for patch releases) via subprocess with FIXED_VERSION
-and FIXED_TIER set.
+version numbers (e.g. 4.4.0, 6.1.0), and runs update-release-doc.py once per
+version via subprocess with FIXED_VERSION set. Patch releases (4.4.1, 6.1.1)
+are skipped.
 
 Also includes recently released versions (GA released in the last 14 days) so
 their pages can be updated and moved to the Past Releases folder.
@@ -87,20 +87,6 @@ def get_active_versions():
     return active, all_versions
 
 
-def get_tiers_for_version(version_str, all_jira_versions):
-    """Return list of tiers ('Free', 'Pro') present in Jira for this version number."""
-    matching = [v for v in all_jira_versions
-                if extract_version_number(v.get("name", "")) == version_str]
-    has_pro  = any("pro" in v.get("name", "").lower() for v in matching)
-    has_free = any("pro" not in v.get("name", "").lower() for v in matching)
-    tiers = []
-    if has_free:
-        tiers.append("Free")
-    if has_pro:
-        tiers.append("Pro")
-    return tiers or ["Free"]  # default to Free if nothing matched
-
-
 def is_patch(version_str):
     parts = version_str.split(".")
     return len(parts) == 3 and parts[2].isdigit() and int(parts[2]) > 0
@@ -129,7 +115,11 @@ def run_version(version, tier=None):
 
 
 def main():
-    versions, all_jira_versions = get_active_versions()
+    versions, _all_jira_versions = get_active_versions()
+    patches = [version for version in versions if is_patch(version)]
+    versions = [version for version in versions if not is_patch(version)]
+    if patches:
+        print(f"Skipping patch versions: {patches}", file=sys.stderr)
     if not versions:
         print("No versions to process — nothing to do.", file=sys.stderr)
         sys.exit(0)
@@ -139,21 +129,10 @@ def main():
 
     for version in versions:
         print(f"\n{'='*60}", file=sys.stderr)
-
-        if is_patch(version):
-            # Patch releases: one page per tier, never combined
-            tiers = get_tiers_for_version(version, all_jira_versions)
-            print(f"Processing patch {version} — tiers: {tiers}", file=sys.stderr)
-            print(f"{'='*60}", file=sys.stderr)
-            for tier in tiers:
-                if not run_version(version, tier=tier):
-                    failed.append(f"{version} ({tier})")
-        else:
-            # Major/minor releases: combined Free & Pro page
-            print(f"Processing version {version}", file=sys.stderr)
-            print(f"{'='*60}", file=sys.stderr)
-            if not run_version(version):
-                failed.append(version)
+        print(f"Processing version {version}", file=sys.stderr)
+        print(f"{'='*60}", file=sys.stderr)
+        if not run_version(version):
+            failed.append(version)
 
     if failed:
         print(f"\nFailed: {failed}", file=sys.stderr)
