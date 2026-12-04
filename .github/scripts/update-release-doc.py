@@ -136,6 +136,7 @@ DOC_SKIP_LABEL = "doc-skip"          # shorter alias — use either label
 DOC_PUBLIC_LABEL = "doc-public"      # force-include on Full Details, bypass keyword filters
 DOC_INTERNAL_LABEL = "doc-internal"  # force into Internal Changes, off the public tables
 DOC_TO_KNOW_LABEL = "doc-to-know"    # force-include and file under Good to Know
+DOC_TOPIC_PREFIX = "doc-topic:"      # force section; value = full name or slug (see topic_slugs_for_labels)
 
 # Issues tagged with "doc-group:ED-XXXXX" are rerouted under that epic.
 DOC_GROUP_PREFIX = "doc-group:"
@@ -523,6 +524,64 @@ def get_tier(fix_version_names):
 
 def _keyword_in_text(keyword, text):
     return re.search(r"\b" + re.escape(keyword.lower()) + r"\b", text) is not None
+
+
+def topic_slugs_for_labels():
+    """Valid doc-topic: label suffixes (Jira labels cannot include commas)."""
+    names = {name for _, name, _hex, _cn in TOPIC_RULES}
+    names.add(TOPIC_DEFAULT)
+    slugs = {}
+    for name in names:
+        slugs[name.lower()] = name
+        slugs[re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")] = name
+    slugs.update({
+        "ai": "Agent Ready & AI Experience",
+        "agent-ready": "Agent Ready & AI Experience",
+        "ai-experience": "Agent Ready & AI Experience",
+        "atomic": "Atomic Editor",
+        "atomic-editor": "Atomic Editor",
+        "good-to-know": "Good to Know",
+    })
+    return slugs
+
+
+_TOPIC_SLUGS = None
+
+
+def _topic_slugs():
+    global _TOPIC_SLUGS
+    if _TOPIC_SLUGS is None:
+        _TOPIC_SLUGS = topic_slugs_for_labels()
+    return _TOPIC_SLUGS
+
+
+def topic_from_labels(labels):
+    if _is_doc_to_know(labels):
+        return TOPIC_DEFAULT
+    for label in labels or []:
+        if not label.lower().startswith(DOC_TOPIC_PREFIX):
+            continue
+        raw = label[len(DOC_TOPIC_PREFIX):].strip()
+        if not raw:
+            continue
+        resolved = _topic_slugs().get(raw.lower().replace(" ", "-"))
+        if not resolved:
+            resolved = _topic_slugs().get(raw.lower())
+        if resolved:
+            return resolved
+        print(f"  Warning: unknown {DOC_TOPIC_PREFIX} value {raw!r}", file=sys.stderr)
+    return None
+
+
+def has_topic_label(labels):
+    return topic_from_labels(labels) is not None
+
+
+def resolve_topics(summary, labels):
+    labeled = topic_from_labels(labels)
+    if labeled:
+        return labeled, labeled
+    return get_topic(summary), detail_topic(summary)
 
 
 def get_topic(summary):
@@ -924,6 +983,7 @@ for issue in main_issues:
     feature_text, desc_text, detail_text, has_rovo = release_copy(f, summary)
     figma, video, has_pr, conf_url = get_remote_links(key)
     time.sleep(0.2)
+    row_topic, row_detail_topic = resolve_topics(summary, labels)
 
     rows[key] = {
         "key":            key,
@@ -932,8 +992,8 @@ for issue in main_issues:
         "detail_description": detail_text,
         "version":        fix_version,
         "tier":           get_tier(fv_names),
-        "topic":          get_topic(summary),
-        "detail_topic":   detail_topic(summary),
+        "topic":          row_topic,
+        "detail_topic":   row_detail_topic,
         "status":         status_icon(status),
         "type":           itype,
         "jira_url":       f"{JIRA_BASE}/browse/{key}",
@@ -957,6 +1017,8 @@ if not FIXED_VERSION and ticket not in rows and not is_excluded(issue_summary, f
     t_teams    = [t["value"] for t in (fields.get("customfield_10459") or [])]
     t_feat, t_desc, t_detail, t_has_rovo = release_copy(fields, issue_summary)
     figma, video, _has_pr, conf_url = get_remote_links(ticket)
+    t_labels = fields.get("labels") or []
+    anchor_topic, anchor_detail_topic = resolve_topics(issue_summary, t_labels)
     rows[ticket] = {
         "key":            ticket,
         "feature":        t_feat,
@@ -964,8 +1026,8 @@ if not FIXED_VERSION and ticket not in rows and not is_excluded(issue_summary, f
         "detail_description": t_detail,
         "version":        fix_version,
         "tier":           get_tier(t_fv_names),
-        "topic":          get_topic(issue_summary),
-        "detail_topic":   detail_topic(issue_summary),
+        "topic":          anchor_topic,
+        "detail_topic":   anchor_detail_topic,
         "status":         status_icon(status_name),
         "type":           issue_type,
         "jira_url":       f"{JIRA_BASE}/browse/{ticket}",
@@ -978,7 +1040,7 @@ if not FIXED_VERSION and ticket not in rows and not is_excluded(issue_summary, f
         "team":           ", ".join(t_teams),
         "owner":          t_owner,
         "has_rovo_desc":  t_has_rovo,
-        "labels":         fields.get("labels") or [],
+        "labels":         t_labels,
     }
 
 pending_todo_rows = {
@@ -1020,6 +1082,8 @@ for epic_key in doc_group_targets:
             ep_summary = ef.get("summary", epic_key)
             ep_fv_names = [v["name"] for v in (ef.get("fixVersions") or [])]
             feature_text, desc_text, _detail_text, has_rovo = release_copy(ef, ep_summary)
+            ep_labels = ef.get("labels") or []
+            group_topic, group_detail_topic = resolve_topics(ep_summary, ep_labels)
             rows[epic_key] = {
                 "key":            epic_key,
                 "feature":        feature_text,
@@ -1027,8 +1091,8 @@ for epic_key in doc_group_targets:
                 "detail_description": "",
                 "version":        fix_version,
                 "tier":           get_tier(ep_fv_names),
-                "topic":          get_topic(ep_summary),
-                "detail_topic":   detail_topic(ep_summary),
+                "topic":          group_topic,
+                "detail_topic":   group_detail_topic,
                 "status":         status_icon((ef.get("status") or {}).get("name", "")),
                 "type":           "Epic",
                 "jira_url":       f"{JIRA_BASE}/browse/{epic_key}",
@@ -1041,7 +1105,7 @@ for epic_key in doc_group_targets:
                 "team":           "",
                 "owner":          "",
                 "has_rovo_desc":  has_rovo,
-                "labels":         ef.get("labels") or [],
+                "labels":         ep_labels,
             }
             print(f"  doc-group: fetched epic {epic_key}: {ep_summary}", file=sys.stderr)
         except Exception as e:
@@ -1077,6 +1141,7 @@ for epic_key in _missing_parents:
         if not continued_from and is_excluded(ep_summary, ep_labels):
             continue
         feature_text, desc_text, _detail_text, has_rovo = release_copy(ef, ep_summary)
+        parent_topic, parent_detail_topic = resolve_topics(ep_summary, ep_labels)
         rows[epic_key] = {
             "key":            epic_key,
             "feature":        feature_text,
@@ -1084,8 +1149,8 @@ for epic_key in _missing_parents:
             "detail_description": "",
             "version":        fix_version,
             "tier":           get_tier(ep_fv_names) if ep_fv_names else get_tier(matching_version_names),
-            "topic":          get_topic(ep_summary),
-            "detail_topic":   detail_topic(ep_summary),
+            "topic":          parent_topic,
+            "detail_topic":   parent_detail_topic,
             "status":         status_icon((ef.get("status") or {}).get("name", "")),
             "type":           "Epic",
             "jira_url":       f"{JIRA_BASE}/browse/{epic_key}",
@@ -1150,6 +1215,7 @@ if _epic_keys_now:
             feature_text, desc_text, detail_text, has_rovo = release_copy(f, summary)
             figma, video, has_pr, conf_url = get_remote_links(key)
             time.sleep(0.2)
+            child_topic, child_detail_topic = resolve_topics(summary, labels)
             rows[key] = {
                 "key":               key,
                 "feature":           feature_text,
@@ -1157,8 +1223,8 @@ if _epic_keys_now:
                 "detail_description": detail_text,
                 "version":           fix_version,
                 "tier":              get_tier(fv_names) if fv_names else get_tier(matching_version_names),
-                "topic":             get_topic(summary),
-                "detail_topic":      detail_topic(summary),
+                "topic":             child_topic,
+                "detail_topic":      child_detail_topic,
                 "status":            status_icon(status),
                 "type":              itype,
                 "jira_url":          f"{JIRA_BASE}/browse/{key}",
@@ -1190,7 +1256,12 @@ for r in rows.values():
         r["topic"] = TOPIC_DEFAULT
         r["detail_topic"] = TOPIC_DEFAULT
 for r in rows.values():
-    if r["is_child"] and r["parent"] in rows and not _is_doc_to_know(r.get("labels")):
+    if (
+        r["is_child"]
+        and r["parent"] in rows
+        and not _is_doc_to_know(r.get("labels"))
+        and not has_topic_label(r.get("labels"))
+    ):
         r["topic"] = rows[r["parent"]]["topic"]
         r["detail_topic"] = rows[r["parent"]].get("detail_topic", rows[r["parent"]]["topic"])
 
